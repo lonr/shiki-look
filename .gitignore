@@ -1,0 +1,8 @@
+.DS_Store
+.build/
+.swiftpm/
+dist/
+Resources/shiki/
+shiki-bundle/node_modules/
+Packaging/AppInfo.plist
+Packaging/ExtensionInfo.plist

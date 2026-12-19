@@ -1,0 +1,15 @@
+{
+  "name": "shiki-look-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Builds the self-contained Shiki JavaScriptCore runtime, themes, and language grammars for ShikiLook",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test-runtime.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.0",
+    "shiki": "^4.6.1"
+  }
+}
