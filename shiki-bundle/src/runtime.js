@@ -296,6 +296,16 @@ function createOptimizingTransformer(chunkSize, styleCollector) {
     }
   }
 
+  function hasLineContent(node) {
+    if (!node.children || node.children.length === 0) return false;
+    for (let i = 0; i < node.children.length; i++) {
+      const child = node.children[i];
+      if (child.type === 'text' && child.value.length > 0) return true;
+      if (child.type === 'element' && (child.tagName === 'br' || hasLineContent(child))) return true;
+    }
+    return false;
+  }
+
   return {
     name: 'shiki-look:class-intern-and-chunks',
     code(codeNode) {
@@ -314,6 +324,12 @@ function createOptimizingTransformer(chunkSize, styleCollector) {
         lineEl.properties = lineEl.properties || {};
         lineEl.properties['data-line'] = String(i + 1);
         internChildrenRecursive(lineEl);
+        // Ensure empty block-level .line spans establish an inline line box so WebKit
+        // constrains multi-line selection to the content box (excluding the line-number gutter)
+        // and preserves blank lines when copying.
+        if (!hasLineContent(lineEl)) {
+          lineEl.children = [{ type: 'element', tagName: 'br', properties: {}, children: [] }];
+        }
       }
 
       if (chunkSize > 0 && lineElements.length > chunkSize) {
@@ -395,7 +411,8 @@ function appendPlainDeferredLines(highlightedHtml, tailLines, startLineNumber, c
     } else {
       parts.push('\n');
     }
-    parts.push(`<span class="line" data-line="${startLineNumber + i}">${escapeHtmlFast(tailLines[i])}</span>`);
+    const lineContent = tailLines[i].length > 0 ? escapeHtmlFast(tailLines[i]) : '<br>';
+    parts.push(`<span class="line" data-line="${startLineNumber + i}">${lineContent}</span>`);
   }
   parts.push('</div>');
 

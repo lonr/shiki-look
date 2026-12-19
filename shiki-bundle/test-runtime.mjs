@@ -73,3 +73,20 @@ assert.ok(tiered.html.includes('class="code-chunk"'));
 assert.ok(tiered.html.includes('class="code-chunk deferred-chunk"'));
 assert.ok(tiered.html.includes('data-line="450"'));
 console.log('✓ 450-line TypeScript precompiled + class-interned + tiered fast-first verified');
+
+// Verify empty lines emit <br> in both highlighted head and plain deferred tail
+const blankLineSample = ['first: 1', '', 'third: 3', '', 'fifth: 5', ''].join('\n');
+const blankRes = sandbox.ShikiLookRuntime.highlight({
+  code: blankLineSample + '\nseventh: 7',
+  lang: 'yaml',
+  lightTheme: 'github-light',
+  darkTheme: 'github-dark',
+  chunkSize: 200,
+  maxFullHighlightLines: 3,
+});
+assert.equal(blankRes.lineCount, 7);
+assert.ok(blankRes.html.includes('<span class="line" data-line="2"><br></span>'));
+assert.ok(blankRes.html.includes('<span class="line" data-line="4"><br></span>'));
+assert.ok(blankRes.html.includes('<span class="line" data-line="6"><br></span>'));
+assert.ok(!/<span class="line" data-line="\d+"><\/span>/.test(blankRes.html));
+console.log('✓ Empty lines emit <br> across highlighted and deferred sections');

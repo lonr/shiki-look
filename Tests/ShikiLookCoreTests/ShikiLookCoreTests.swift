@@ -67,6 +67,32 @@ struct ShikiLookCoreTests {
         #expect(result.html.contains("data-line=\"450\""))
     }
 
+    @Test("Preserves inline line boxes on empty lines across highlighted and deferred sections")
+    func preservesEmptyLineBoxesForSelection() throws {
+        let yamlCode = """
+        settings:
+          autoInstallPeers: true
+
+        importers:
+
+          .:
+        """
+        let settings = ShikiSettings(maxFullHighlightLines: 3)
+        let result = try ShikiHighlighter.shared.highlight(
+            code: yamlCode,
+            language: "yaml",
+            settings: settings,
+            chunkSize: 200
+        )
+
+        #expect(result.lineCount == 6)
+        #expect(result.isPartiallyHighlighted == true)
+        #expect(result.html.contains("<span class=\"line\" data-line=\"3\"><br></span>"))
+        #expect(result.html.contains("<span class=\"line\" data-line=\"5\"><br></span>"))
+        #expect(!result.html.contains("<span class=\"line\" data-line=\"3\"></span>"))
+        #expect(!result.html.contains("<span class=\"line\" data-line=\"5\"></span>"))
+    }
+
     @Test("Detects languages across filenames, dotfiles, extensions, and shebangs")
     func detectsLanguagesAccurately() {
         #expect(LanguageDetector.detectLanguage(fileURL: URL(fileURLWithPath: "/tmp/Dockerfile")) == "dockerfile")
