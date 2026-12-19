@@ -44,8 +44,10 @@ struct ShikiLookCoreTests {
         #expect(result.lineCount == 6)
         #expect(result.html.contains("id=\"code-content\""))
         #expect(result.html.contains("data-line=\"1\""))
-        #expect(result.html.contains("--shiki-light:"))
-        #expect(result.html.contains("--shiki-dark:"))
+        #expect(result.html.contains("class=\"c0\""))
+        #expect(!result.html.contains("<span style="))
+        #expect(result.uniqueTokenClasses > 0)
+        #expect(result.tokenCss.contains("light-dark("))
         #expect(result.lightPalette.bg.hasPrefix("#"))
         #expect(result.darkPalette.bg.hasPrefix("#"))
     }
@@ -163,6 +165,56 @@ struct ShikiLookCoreTests {
         #expect(doc.contains("command=\"--copy\" commandfor=\"code-content\""))
         #expect(doc.contains("scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);"))
         #expect(doc.contains("content-visibility: auto;"))
+    }
+
+    @Test("Supports tiered fast-first highlighting and invalidates LRU preview cache on file or settings changes")
+    func verifiesTieredHighlightingAndLRUCache() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShikiLookCache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let highlighter = ShikiHighlighter()
+        let fileURL = tempDir.appendingPathComponent("large.ts")
+        let sourceV1 = (1...600).map { "export const v1_\($0): number = \($0);" }.joined(separator: "\n")
+        try sourceV1.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let tieredSettings = ShikiSettings(
+            appearance: .auto,
+            lightTheme: "github-light",
+            darkTheme: "catppuccin-mocha",
+            maxFullHighlightLines: 250
+        )
+
+        #expect(highlighter.cachedPreviewCount == 0)
+        let htmlFirst = try highlighter.highlightFile(at: fileURL, settings: tieredSettings)
+        #expect(highlighter.cachedPreviewCount == 1)
+        #expect(htmlFirst.contains("Syntax-highlighted first 250 of 600 lines"))
+        #expect(htmlFirst.contains("data-line=\"600\""))
+
+        // Second call hits the in-memory LRU cache
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let htmlCached = try highlighter.highlightFile(at: fileURL, settings: tieredSettings)
+        let hitMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+        #expect(htmlCached == htmlFirst)
+        #expect(hitMs < 5.0)
+
+        // Changing settings misses the cache and renders a distinct entry
+        var darkForced = tieredSettings
+        darkForced.appearance = .dark
+        let htmlDark = try highlighter.highlightFile(at: fileURL, settings: darkForced)
+        #expect(highlighter.cachedPreviewCount == 2)
+        #expect(htmlDark.contains("data-appearance=\"dark\""))
+
+        // Modifying the file invalidates the old mtime/size key
+        let sourceV2 = "export const updatedMarker = 'v2_fresh';\n"
+        try sourceV2.write(to: fileURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(2.0)],
+            ofItemAtPath: fileURL.path
+        )
+        let htmlUpdated = try highlighter.highlightFile(at: fileURL, settings: tieredSettings)
+        #expect(htmlUpdated.contains("v2_fresh"))
     }
 
     @Test("Verifies packaged ShikiLookExtension.appex bundle resources and plist")

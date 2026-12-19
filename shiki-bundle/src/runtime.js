@@ -1,11 +1,21 @@
+import { EmulatedRegExp } from 'oniguruma-to-es';
 import { createHighlighterCoreSync } from 'shiki/core';
-import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
+import { createJavaScriptRawEngine } from 'shiki/engine/javascript';
+
+// Expose EmulatedRegExp so precompiled grammar chunks can instantiate emulated patterns
+// without duplicating oniguruma-to-es across 260 grammar files.
+globalThis.__EmulatedRegExp = EmulatedRegExp;
 
 let highlighter = null;
 let manifest = null;
 const loadedThemes = new Set();
 const loadedGrammars = new Set();
+const registeredGrammarObjects = new Map();
 const themePalettes = new Map();
+
+globalThis.__shikiRegisterGrammar = (name, grammarObj) => {
+  registeredGrammarObjects.set(name, grammarObj);
+};
 
 function normalizeHex(hex, fallback) {
   if (typeof hex !== 'string') return fallback;
@@ -70,7 +80,6 @@ function extractThemePalette(themeObj, fallbackType) {
 
   const mutedFg = mixHex(bg, fg, 0.62);
   const badgeBg = mixHex(bg, fg, isDark ? 0.11 : 0.08);
-  // Ensure >= 3:1 contrast ratio against both track and editor background for macOS overlay scrollbars
   const scrollbarThumb = mixHex(bg, fg, isDark ? 0.46 : 0.48);
   const scrollbarTrack = surfaceBg;
   const selectionBg = mixHex(bg, isDark ? '#58a6ff' : '#0969da', isDark ? 0.30 : 0.20);
@@ -98,7 +107,7 @@ function init(manifestInput) {
     highlighter = createHighlighterCoreSync({
       themes: [],
       langs: [],
-      engine: createJavaScriptRegexEngine({ forgiving: true }),
+      engine: createJavaScriptRawEngine(),
     });
   }
   return true;
@@ -150,11 +159,16 @@ function ensureLanguage(rawLang) {
   const missingGrammars = [];
   for (const grammarName of entry.grammars) {
     if (!loadedGrammars.has(grammarName)) {
-      const raw = globalThis.__shikiLoadGrammarJSON(grammarName);
-      if (!raw) {
-        return 'text';
+      if (!registeredGrammarObjects.has(grammarName)) {
+        const ok = globalThis.__shikiEvalGrammar(grammarName);
+        if (!ok || !registeredGrammarObjects.has(grammarName)) {
+          return 'text';
+        }
       }
-      missingGrammars.push({ name: grammarName, obj: JSON.parse(raw) });
+      missingGrammars.push({
+        name: grammarName,
+        obj: registeredGrammarObjects.get(grammarName),
+      });
     }
   }
 
@@ -163,6 +177,8 @@ function ensureLanguage(rawLang) {
       highlighter.loadLanguageSync(missingGrammars.map((g) => g.obj));
       for (const g of missingGrammars) {
         loadedGrammars.add(g.name);
+        // Free temporary reference map entry once registered inside highlighter
+        registeredGrammarObjects.delete(g.name);
       }
     } catch {
       return 'text';
@@ -172,14 +188,120 @@ function ensureLanguage(rawLang) {
   return canonical;
 }
 
-function createLineAndChunkTransformer(chunkSize) {
+function parseDualThemeStyle(styleStr) {
+  let lCol = null;
+  let dCol = null;
+  let lStyle = null;
+  let dStyle = null;
+  let lWeight = null;
+  let dWeight = null;
+  let lDec = null;
+  let dDec = null;
+
+  const parts = styleStr.split(';');
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    const colon = part.indexOf(':');
+    if (colon === -1) continue;
+    const key = part.slice(0, colon).trim();
+    const val = part.slice(colon + 1).trim();
+    switch (key) {
+      case '--shiki-light': lCol = val; break;
+      case '--shiki-dark': dCol = val; break;
+      case '--shiki-light-font-style': lStyle = val; break;
+      case '--shiki-dark-font-style': dStyle = val; break;
+      case '--shiki-light-font-weight': lWeight = val; break;
+      case '--shiki-dark-font-weight': dWeight = val; break;
+      case '--shiki-light-text-decoration': lDec = val; break;
+      case '--shiki-dark-text-decoration': dDec = val; break;
+      default: break;
+    }
+  }
+
+  return { lCol, dCol, lStyle, dStyle, lWeight, dWeight, lDec, dDec };
+}
+
+function createOptimizingTransformer(chunkSize, styleCollector) {
+  const classMap = new Map();
+  const baseRules = [];
+  const darkOverrideRules = [];
+  const lightDarkColorRules = [];
+  let nextId = 0;
+
+  function internStyle(styleStr) {
+    if (!styleStr) return null;
+    let cls = classMap.get(styleStr);
+    if (cls !== undefined) return cls;
+
+    cls = `c${nextId++}`;
+    classMap.set(styleStr, cls);
+
+    const p = parseDualThemeStyle(styleStr);
+    const sameFontProps =
+      p.lStyle === p.dStyle &&
+      p.lWeight === p.dWeight &&
+      p.lDec === p.dDec;
+
+    let lightDecls = '';
+    if (p.lCol) lightDecls += `color:${p.lCol};`;
+    if (p.lStyle) lightDecls += `font-style:${p.lStyle};`;
+    else if (!sameFontProps && p.dStyle) lightDecls += 'font-style:normal;';
+    if (p.lWeight) lightDecls += `font-weight:${p.lWeight};`;
+    else if (!sameFontProps && p.dWeight) lightDecls += 'font-weight:normal;';
+    if (p.lDec) lightDecls += `text-decoration:${p.lDec};`;
+    else if (!sameFontProps && p.dDec) lightDecls += 'text-decoration:none;';
+
+    if (lightDecls) {
+      baseRules.push(`.shiki .${cls}{${lightDecls}}`);
+    }
+
+    let darkDecls = '';
+    if (p.dCol && p.dCol !== p.lCol) darkDecls += `color:${p.dCol};`;
+    if (!sameFontProps) {
+      darkDecls += `font-style:${p.dStyle || 'normal'};`;
+      if (p.lWeight || p.dWeight) darkDecls += `font-weight:${p.dWeight || 'normal'};`;
+      if (p.lDec || p.dDec) darkDecls += `text-decoration:${p.dDec || 'none'};`;
+    }
+
+    if (darkDecls) {
+      darkOverrideRules.push(`.${cls}{${darkDecls}}`);
+    }
+
+    if (p.lCol && p.dCol) {
+      lightDarkColorRules.push(`.shiki .${cls}{color:light-dark(${p.lCol},${p.dCol})}`);
+    }
+
+    return cls;
+  }
+
+  function internChildrenRecursive(node) {
+    if (!node.children) return;
+    for (let i = 0; i < node.children.length; i++) {
+      const child = node.children[i];
+      if (child.type === 'element') {
+        if (child.properties?.style) {
+          const cls = internStyle(child.properties.style);
+          delete child.properties.style;
+          if (cls) {
+            child.properties.class = child.properties.class
+              ? `${child.properties.class} ${cls}`
+              : cls;
+          }
+        }
+        if (child.children && child.children.length > 0) {
+          internChildrenRecursive(child);
+        }
+      }
+    }
+  }
+
   return {
-    name: 'shiki-look:lines-and-chunks',
+    name: 'shiki-look:class-intern-and-chunks',
     code(codeNode) {
       codeNode.properties = codeNode.properties || {};
       codeNode.properties.id = 'code-content';
 
-      // Extract only element line nodes (Shiki inserts '\n' text nodes between <span class="line">)
       const lineElements = [];
       for (const child of codeNode.children) {
         if (child.type === 'element' && child.tagName === 'span') {
@@ -191,6 +313,7 @@ function createLineAndChunkTransformer(chunkSize) {
         const lineEl = lineElements[i];
         lineEl.properties = lineEl.properties || {};
         lineEl.properties['data-line'] = String(i + 1);
+        internChildrenRecursive(lineEl);
       }
 
       if (chunkSize > 0 && lineElements.length > chunkSize) {
@@ -204,7 +327,6 @@ function createLineAndChunkTransformer(chunkSize) {
             }
             interleaved.push(slice[j]);
           }
-          // Only defer chunks strictly below the initial viewport fold (start >= chunkSize)
           const isDeferred = start >= chunkSize;
           chunkNodes.push({
             type: 'element',
@@ -221,7 +343,29 @@ function createLineAndChunkTransformer(chunkSize) {
         codeNode.children = chunkNodes;
       }
     },
+    root() {
+      let css = baseRules.join('');
+      if (darkOverrideRules.length > 0) {
+        const autoDark = darkOverrideRules.map((r) => `:where(html[data-appearance="auto"]) .shiki ${r}`).join('');
+        const forcedDark = darkOverrideRules.map((r) => `:where(html[data-appearance="dark"]) .shiki ${r}`).join('');
+        css += `@media(prefers-color-scheme:dark){${autoDark}}${forcedDark}`;
+      }
+      if (lightDarkColorRules.length > 0) {
+        css += `@supports(color:light-dark(white,black)){${lightDarkColorRules.join('')}}`;
+      }
+      styleCollector.tokenCss = css;
+      styleCollector.uniqueClasses = nextId;
+    },
   };
+}
+
+function escapeHtmlFast(str) {
+  if (!/[&<>"]/.test(str)) return str;
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function normalizeSourceCode(input) {
@@ -229,11 +373,33 @@ function normalizeSourceCode(input) {
     return '';
   }
   let normalized = input.replace(/\r\n?/g, '\n');
-  // Strip a single trailing POSIX newline so line count matches editors without adding a phantom blank line
   if (normalized.endsWith('\n')) {
     normalized = normalized.slice(0, -1);
   }
   return normalized;
+}
+
+function appendPlainDeferredLines(highlightedHtml, tailLines, startLineNumber, chunkSize) {
+  const closingTag = '</code></pre>';
+  if (!highlightedHtml.endsWith(closingTag) || tailLines.length === 0) {
+    return highlightedHtml;
+  }
+
+  const effectiveChunk = chunkSize > 0 ? chunkSize : 200;
+  const parts = [];
+  // Ensure the head section is wrapped in code-chunk blocks if total lines exceed chunkSize
+  for (let i = 0; i < tailLines.length; i++) {
+    if (i % effectiveChunk === 0) {
+      if (i > 0) parts.push('</div>\n');
+      parts.push('<div class="code-chunk deferred-chunk">');
+    } else {
+      parts.push('\n');
+    }
+    parts.push(`<span class="line" data-line="${startLineNumber + i}">${escapeHtmlFast(tailLines[i])}</span>`);
+  }
+  parts.push('</div>');
+
+  return highlightedHtml.slice(0, -closingTag.length) + '\n' + parts.join('') + closingTag;
 }
 
 function highlight(options) {
@@ -242,30 +408,54 @@ function highlight(options) {
   const darkTheme = ensureTheme(options?.darkTheme || 'github-dark', 'github-dark');
   const resolvedLang = ensureLanguage(options?.lang || 'text');
   const chunkSize = typeof options?.chunkSize === 'number' ? options.chunkSize : 200;
+  const maxFullHighlightLines =
+    typeof options?.maxFullHighlightLines === 'number' ? options.maxFullHighlightLines : 0;
 
-  const lineCount = code.length === 0 ? 1 : code.split('\n').length;
+  const allLines = code.length === 0 ? [''] : code.split('\n');
+  const lineCount = allLines.length;
+
+  const shouldTier =
+    resolvedLang !== 'text' &&
+    maxFullHighlightLines > 0 &&
+    lineCount > maxFullHighlightLines;
+
+  const headCode = shouldTier
+    ? allLines.slice(0, maxFullHighlightLines).join('\n')
+    : code;
+
+  const styleCollector = { tokenCss: '', uniqueClasses: 0 };
 
   let html;
   try {
-    html = highlighter.codeToHtml(code, {
+    html = highlighter.codeToHtml(headCode, {
       lang: resolvedLang,
       themes: {
         light: lightTheme,
         dark: darkTheme,
       },
       defaultColor: false,
-      transformers: [createLineAndChunkTransformer(chunkSize)],
+      transformers: [createOptimizingTransformer(chunkSize, styleCollector)],
     });
   } catch {
-    html = highlighter.codeToHtml(code, {
+    styleCollector.tokenCss = '';
+    html = highlighter.codeToHtml(headCode, {
       lang: 'text',
       themes: {
         light: lightTheme,
         dark: darkTheme,
       },
       defaultColor: false,
-      transformers: [createLineAndChunkTransformer(chunkSize)],
+      transformers: [createOptimizingTransformer(chunkSize, styleCollector)],
     });
+  }
+
+  if (shouldTier) {
+    html = appendPlainDeferredLines(
+      html,
+      allLines.slice(maxFullHighlightLines),
+      maxFullHighlightLines + 1,
+      chunkSize
+    );
   }
 
   const languageDisplayName =
@@ -275,6 +465,10 @@ function highlight(options) {
 
   return {
     html,
+    tokenCss: styleCollector.tokenCss,
+    uniqueTokenClasses: styleCollector.uniqueClasses,
+    isPartiallyHighlighted: shouldTier,
+    fullHighlightedLines: shouldTier ? maxFullHighlightLines : lineCount,
     resolvedLang,
     languageDisplayName,
     lineCount,

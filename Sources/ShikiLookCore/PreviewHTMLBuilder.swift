@@ -34,15 +34,25 @@ public enum PreviewHTMLBuilder {
         let escapedEncoding = escapeHTML(snapshot.encodingName)
         let lineWord = highlightResult.lineCount == 1 ? "line" : "lines"
 
-        var noticesHTML = ""
+        var noticeItems: [String] = []
         if snapshot.isTruncated {
             let shownBytes = ByteCountFormatter.string(fromByteCount: Int64(snapshot.previewByteCount), countStyle: .file)
             let reason = snapshot.isTruncatedByLines
                 ? "Showing first \(highlightResult.lineCount) lines of \(escapedSize) to keep Quick Look instant."
                 : "Showing first \(escapeHTML(shownBytes)) of \(escapedSize) (\(highlightResult.lineCount) lines) to keep Quick Look instant."
+            noticeItems.append(reason)
+        }
+        if highlightResult.isPartiallyHighlighted {
+            noticeItems.append("Syntax-highlighted first \(highlightResult.fullHighlightedLines) of \(highlightResult.lineCount) lines for instant preview.")
+        }
+
+        let noticesHTML: String
+        if noticeItems.isEmpty {
+            noticesHTML = ""
+        } else {
             noticesHTML = """
             <div class="truncation-banner" role="note">
-              <span>\(reason)</span>
+              <span>\(noticeItems.joined(separator: " "))</span>
             </div>
             """
         }
@@ -372,7 +382,7 @@ public enum PreviewHTMLBuilder {
               scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
             }
 
-            /* Shiki dual-theme variable resolution */
+            /* Shiki root theme surface & interned token CSS classes */
             pre.shiki {
               margin: 0;
               padding: 12px 0 18px 0;
@@ -386,23 +396,10 @@ public enum PreviewHTMLBuilder {
               outline: none;
             }
 
-            .shiki span {
-              color: var(--shiki-light);
-              font-style: var(--shiki-light-font-style, normal);
-              font-weight: var(--shiki-light-font-weight, inherit);
-              text-decoration: var(--shiki-light-text-decoration, none);
-            }
-
             @media (prefers-color-scheme: dark) {
               html[data-appearance="auto"] pre.shiki {
                 background-color: var(--shiki-dark-bg);
                 color: var(--shiki-dark);
-              }
-              html[data-appearance="auto"] .shiki span {
-                color: var(--shiki-dark);
-                font-style: var(--shiki-dark-font-style, normal);
-                font-weight: var(--shiki-dark-font-weight, inherit);
-                text-decoration: var(--shiki-dark-text-decoration, none);
               }
             }
 
@@ -411,22 +408,14 @@ public enum PreviewHTMLBuilder {
               color: var(--shiki-dark);
             }
 
-            html[data-appearance="dark"] .shiki span {
-              color: var(--shiki-dark);
-              font-style: var(--shiki-dark-font-style, normal);
-              font-weight: var(--shiki-dark-font-weight, inherit);
-              text-decoration: var(--shiki-dark-text-decoration, none);
-            }
-
             @supports (color: light-dark(white, black)) {
               pre.shiki {
                 background-color: light-dark(var(--shiki-light-bg), var(--shiki-dark-bg));
                 color: light-dark(var(--shiki-light), var(--shiki-dark));
               }
-              .shiki span {
-                color: light-dark(var(--shiki-light), var(--shiki-dark));
-              }
             }
+
+            \(highlightResult.tokenCss)
 
             pre.shiki code {
               display: block;

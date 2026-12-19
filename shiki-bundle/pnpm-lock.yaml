@@ -8,9 +8,15 @@ importers:
 
   .:
     devDependencies:
+      '@shikijs/langs-precompiled':
+        specifier: ^4.6.1
+        version: 4.6.1
       esbuild:
         specifier: ^0.27.0
         version: 0.27.7
+      oniguruma-to-es:
+        specifier: ^4.3.6
+        version: 4.3.6
       shiki:
         specifier: ^4.6.1
         version: 4.6.1
@@ -183,6 +189,10 @@ packages:
 
   '@shikijs/engine-oniguruma@4.6.1':
     resolution: {integrity: sha512-wunjYWBE9BPCWoGzS/kKFBJ9u0sX1a9nnxngZVXqvkF4/VwYwNmeBGxGKh329jNW6Y1U1B5mNyySedWVMPIPbA==}
+    engines: {node: '>=20'}
+
+  '@shikijs/langs-precompiled@4.6.1':
+    resolution: {integrity: sha512-XXPHbE4lLQvdIn1vFF8p4pTYVapm66H2uqkMiTqEzTFkRDIjScaFMIFQFE/5MYft211bu5P/nG+vDnj5qcn9/g==}
     engines: {node: '>=20'}
 
   '@shikijs/langs@4.6.1':
@@ -420,6 +430,11 @@ snapshots:
     dependencies:
       '@shikijs/types': 4.6.1
       '@shikijs/vscode-textmate': 10.1.0
+
+  '@shikijs/langs-precompiled@4.6.1':
+    dependencies:
+      '@shikijs/types': 4.6.1
+      oniguruma-to-es: 4.3.6
 
   '@shikijs/langs@4.6.1':
     dependencies:

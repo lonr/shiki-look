@@ -16,7 +16,7 @@ public enum AppearanceMode: String, Codable, CaseIterable, Sendable, Identifiabl
     }
 }
 
-public struct ShikiSettings: Codable, Equatable, Sendable {
+public struct ShikiSettings: Codable, Equatable, Hashable, Sendable {
     public static let appBundleIdentifier = "com.lonr.ShikiLook"
     public static let extensionBundleIdentifier = "com.lonr.ShikiLook.QuickLookExtension"
 
@@ -32,6 +32,8 @@ public struct ShikiSettings: Codable, Equatable, Sendable {
     public var tabSize: Int
     public var maxFileSizeKB: Int
     public var maxLines: Int
+    /// Maximum number of leading lines to fully tokenize with Shiki before rendering remaining lines as fast plain text (0 = all lines).
+    public var maxFullHighlightLines: Int
 
     public init(
         appearance: AppearanceMode = .auto,
@@ -45,7 +47,8 @@ public struct ShikiSettings: Codable, Equatable, Sendable {
         showHeader: Bool = true,
         tabSize: Int = 4,
         maxFileSizeKB: Int = 512,
-        maxLines: Int = 5000
+        maxLines: Int = 5000,
+        maxFullHighlightLines: Int = 1500
     ) {
         self.appearance = appearance
         self.lightTheme = lightTheme
@@ -59,6 +62,40 @@ public struct ShikiSettings: Codable, Equatable, Sendable {
         self.tabSize = tabSize
         self.maxFileSizeKB = maxFileSizeKB
         self.maxLines = maxLines
+        self.maxFullHighlightLines = maxFullHighlightLines
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case appearance
+        case lightTheme
+        case darkTheme
+        case fontFamily
+        case fontSize
+        case lineHeight
+        case showLineNumbers
+        case wordWrap
+        case showHeader
+        case tabSize
+        case maxFileSizeKB
+        case maxLines
+        case maxFullHighlightLines
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.appearance = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearance) ?? .auto
+        self.lightTheme = try c.decodeIfPresent(String.self, forKey: .lightTheme) ?? "github-light"
+        self.darkTheme = try c.decodeIfPresent(String.self, forKey: .darkTheme) ?? "github-dark"
+        self.fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? "SF Mono"
+        self.fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 13.0
+        self.lineHeight = try c.decodeIfPresent(Double.self, forKey: .lineHeight) ?? 1.55
+        self.showLineNumbers = try c.decodeIfPresent(Bool.self, forKey: .showLineNumbers) ?? true
+        self.wordWrap = try c.decodeIfPresent(Bool.self, forKey: .wordWrap) ?? false
+        self.showHeader = try c.decodeIfPresent(Bool.self, forKey: .showHeader) ?? true
+        self.tabSize = try c.decodeIfPresent(Int.self, forKey: .tabSize) ?? 4
+        self.maxFileSizeKB = try c.decodeIfPresent(Int.self, forKey: .maxFileSizeKB) ?? 512
+        self.maxLines = try c.decodeIfPresent(Int.self, forKey: .maxLines) ?? 5000
+        self.maxFullHighlightLines = try c.decodeIfPresent(Int.self, forKey: .maxFullHighlightLines) ?? 1500
     }
 
     public static let availableFonts: [String] = [
@@ -151,6 +188,10 @@ public struct ShikiThemePalette: Equatable, Sendable {
 
 public struct ShikiHighlightResult: Equatable, Sendable {
     public let html: String
+    public let tokenCss: String
+    public let uniqueTokenClasses: Int
+    public let isPartiallyHighlighted: Bool
+    public let fullHighlightedLines: Int
     public let resolvedLanguage: String
     public let languageDisplayName: String
     public let lineCount: Int
@@ -159,6 +200,10 @@ public struct ShikiHighlightResult: Equatable, Sendable {
 
     public init(
         html: String,
+        tokenCss: String = "",
+        uniqueTokenClasses: Int = 0,
+        isPartiallyHighlighted: Bool = false,
+        fullHighlightedLines: Int = 0,
         resolvedLanguage: String,
         languageDisplayName: String,
         lineCount: Int,
@@ -166,6 +211,10 @@ public struct ShikiHighlightResult: Equatable, Sendable {
         darkPalette: ShikiThemePalette
     ) {
         self.html = html
+        self.tokenCss = tokenCss
+        self.uniqueTokenClasses = uniqueTokenClasses
+        self.isPartiallyHighlighted = isPartiallyHighlighted
+        self.fullHighlightedLines = fullHighlightedLines
         self.resolvedLanguage = resolvedLanguage
         self.languageDisplayName = languageDisplayName
         self.lineCount = lineCount

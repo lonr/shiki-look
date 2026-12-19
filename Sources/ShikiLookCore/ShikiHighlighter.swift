@@ -70,8 +70,28 @@ public enum ShikiResourceLocator {
 public final class ShikiHighlighter: @unchecked Sendable {
     public static let shared = ShikiHighlighter()
 
+    private struct PreviewCacheKey: Hashable {
+        let path: String
+        let fileSize: Int64
+        let modificationTimeBits: Int64
+        let settings: ShikiSettings
+    }
+
+    private struct PreviewCacheEntry {
+        let key: PreviewCacheKey
+        let html: String
+        let byteCost: Int
+    }
+
+    private static let maxCacheEntries = 24
+    private static let maxCacheBytes = 32 * 1024 * 1024
+
     private let queue = DispatchQueue(label: "com.lonr.ShikiLook.ShikiHighlighter", qos: .userInitiated)
+    private let cacheLock = NSLock()
     private let explicitResourcesURL: URL?
+
+    private var lruEntries: [PreviewCacheEntry] = []
+    private var lruTotalBytes: Int = 0
 
     private var resourcesDir: URL?
     private var jsContext: JSContext?
@@ -81,6 +101,19 @@ public final class ShikiHighlighter: @unchecked Sendable {
 
     public init(resourcesURL: URL? = nil) {
         self.explicitResourcesURL = resourcesURL
+    }
+
+    public func clearCache() {
+        cacheLock.lock()
+        lruEntries.removeAll()
+        lruTotalBytes = 0
+        cacheLock.unlock()
+    }
+
+    public var cachedPreviewCount: Int {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return lruEntries.count
     }
 
     public func loadManifest() throws -> ShikiManifest {
@@ -98,6 +131,11 @@ public final class ShikiHighlighter: @unchecked Sendable {
         contentType: UTType? = nil,
         settings: ShikiSettings = ShikiSettingsStore.load()
     ) throws -> String {
+        let cacheKey = Self.makeCacheKey(for: fileURL, settings: settings)
+        if let cacheKey, let cachedHTML = lookupCachedPreview(for: cacheKey) {
+            return cachedHTML
+        }
+
         let maxBytes = max(64, settings.maxFileSizeKB) * 1024
         let snapshot = try SourceFileReader.read(
             url: fileURL,
@@ -105,9 +143,10 @@ public final class ShikiHighlighter: @unchecked Sendable {
             maxLines: settings.maxLines
         )
 
+        let renderedDocument: String
         switch snapshot.content {
         case .binary:
-            return PreviewHTMLBuilder.buildBinaryNoticeDocument(
+            renderedDocument = PreviewHTMLBuilder.buildBinaryNoticeDocument(
                 snapshot: snapshot,
                 settings: settings
             )
@@ -123,12 +162,17 @@ public final class ShikiHighlighter: @unchecked Sendable {
                 language: detectedLanguage,
                 settings: settings
             )
-            return PreviewHTMLBuilder.buildDocument(
+            renderedDocument = PreviewHTMLBuilder.buildDocument(
                 highlightResult: result,
                 snapshot: snapshot,
                 settings: settings
             )
         }
+
+        if let cacheKey {
+            storeCachedPreview(renderedDocument, for: cacheKey)
+        }
+        return renderedDocument
     }
 
     public func highlight(
@@ -150,7 +194,8 @@ public final class ShikiHighlighter: @unchecked Sendable {
                 "lightTheme": settings.lightTheme,
                 "darkTheme": settings.darkTheme,
                 "appearance": settings.appearance.rawValue,
-                "chunkSize": chunkSize
+                "chunkSize": chunkSize,
+                "maxFullHighlightLines": settings.maxFullHighlightLines
             ]
 
             guard let jsResult = runtimeObject.invokeMethod("highlight", withArguments: [options]),
@@ -165,14 +210,22 @@ public final class ShikiHighlighter: @unchecked Sendable {
             }
 
             let html = dict["html"] as? String ?? ""
+            let tokenCss = dict["tokenCss"] as? String ?? ""
+            let uniqueClasses = (dict["uniqueTokenClasses"] as? NSNumber)?.intValue ?? 0
+            let isPartiallyHighlighted = (dict["isPartiallyHighlighted"] as? NSNumber)?.boolValue ?? false
+            let lineCount = (dict["lineCount"] as? NSNumber)?.intValue ?? 1
+            let fullHighlightedLines = (dict["fullHighlightedLines"] as? NSNumber)?.intValue ?? lineCount
             let resolvedLang = dict["resolvedLang"] as? String ?? "text"
             let displayName = dict["languageDisplayName"] as? String ?? "Plain Text"
-            let lineCount = (dict["lineCount"] as? NSNumber)?.intValue ?? 1
             let lightDict = dict["lightPalette"] as? [AnyHashable: Any] ?? [:]
             let darkDict = dict["darkPalette"] as? [AnyHashable: Any] ?? [:]
 
             return ShikiHighlightResult(
                 html: html,
+                tokenCss: tokenCss,
+                uniqueTokenClasses: uniqueClasses,
+                isPartiallyHighlighted: isPartiallyHighlighted,
+                fullHighlightedLines: fullHighlightedLines,
                 resolvedLanguage: resolvedLang,
                 languageDisplayName: displayName,
                 lineCount: lineCount,
@@ -180,6 +233,55 @@ public final class ShikiHighlighter: @unchecked Sendable {
                 darkPalette: ShikiThemePalette(dictionary: darkDict, isDarkFallback: true)
             )
         }
+    }
+
+    private static func makeCacheKey(for fileURL: URL, settings: ShikiSettings) -> PreviewCacheKey? {
+        let path = fileURL.standardizedFileURL.path
+        var st = stat()
+        guard stat(path, &st) == 0 else {
+            return nil
+        }
+        let nanos = Int64(st.st_mtimespec.tv_sec) &* 1_000_000_000 &+ Int64(st.st_mtimespec.tv_nsec)
+        return PreviewCacheKey(
+            path: path,
+            fileSize: Int64(st.st_size),
+            modificationTimeBits: nanos,
+            settings: settings
+        )
+    }
+
+    private func lookupCachedPreview(for key: PreviewCacheKey) -> String? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+
+        guard let index = lruEntries.firstIndex(where: { $0.key == key }) else {
+            return nil
+        }
+        let entry = lruEntries.remove(at: index)
+        lruEntries.append(entry)
+        return entry.html
+    }
+
+    private func storeCachedPreview(_ html: String, for key: PreviewCacheKey) {
+        let cost = html.utf8.count
+        guard cost <= Self.maxCacheBytes else { return }
+
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+
+        if let existingIdx = lruEntries.firstIndex(where: { $0.key == key }) {
+            lruTotalBytes -= lruEntries[existingIdx].byteCost
+            lruEntries.remove(at: existingIdx)
+        }
+
+        while (!lruEntries.isEmpty && lruEntries.count >= Self.maxCacheEntries) ||
+              (!lruEntries.isEmpty && lruTotalBytes + cost > Self.maxCacheBytes) {
+            let evicted = lruEntries.removeFirst()
+            lruTotalBytes -= evicted.byteCost
+        }
+
+        lruEntries.append(PreviewCacheEntry(key: key, html: html, byteCost: cost))
+        lruTotalBytes += cost
     }
 
     private func ensureInitializedLocked() throws {
@@ -215,14 +317,20 @@ public final class ShikiHighlighter: @unchecked Sendable {
             return try? String(contentsOf: url, encoding: .utf8)
         }
 
-        let loadGrammarBlock: @convention(block) (String) -> String? = { grammarName in
+        // Evaluates precompiled RegExp grammar chunks directly in C++ JavaScriptCore parser
+        let evalGrammarBlock: @convention(block) (String) -> Bool = { [weak ctx] grammarName in
+            guard let ctx else { return false }
             let safeName = (grammarName as NSString).lastPathComponent
-            let url = grammarsBase.appendingPathComponent("\(safeName).json")
-            return try? String(contentsOf: url, encoding: .utf8)
+            let url = grammarsBase.appendingPathComponent("\(safeName).js")
+            guard let jsSource = try? String(contentsOf: url, encoding: .utf8) else {
+                return false
+            }
+            ctx.evaluateScript(jsSource, withSourceURL: url)
+            return true
         }
 
         ctx.setObject(loadThemeBlock, forKeyedSubscript: "__shikiLoadThemeJSON" as NSString)
-        ctx.setObject(loadGrammarBlock, forKeyedSubscript: "__shikiLoadGrammarJSON" as NSString)
+        ctx.setObject(evalGrammarBlock, forKeyedSubscript: "__shikiEvalGrammar" as NSString)
 
         let coreJS = try String(contentsOf: dir.appendingPathComponent("shiki-core.js"), encoding: .utf8)
         lastJSException = nil

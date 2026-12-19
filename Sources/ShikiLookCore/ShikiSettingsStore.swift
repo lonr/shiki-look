@@ -40,6 +40,9 @@ public enum ShikiSettingsStore {
         copy.tabSize = [2, 4, 8].contains(copy.tabSize) ? copy.tabSize : 4
         copy.maxFileSizeKB = min(max(copy.maxFileSizeKB, 64), 4096)
         copy.maxLines = min(max(copy.maxLines, 200), 25000)
+        if copy.maxFullHighlightLines != 0 {
+            copy.maxFullHighlightLines = min(max(copy.maxFullHighlightLines, 200), 25000)
+        }
         return copy
     }
 }

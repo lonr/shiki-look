@@ -143,6 +143,13 @@ struct ContentView: View {
                     Text("10,000 lines").tag(10000)
                 }
 
+                Picker("Full Highlight Limit", selection: $viewModel.settings.maxFullHighlightLines) {
+                    Text("500 lines (Instant)").tag(500)
+                    Text("1,500 lines (Balanced)").tag(1500)
+                    Text("3,000 lines").tag(3000)
+                    Text("All Lines").tag(0)
+                }
+
                 HStack {
                     if viewModel.totalLanguageCount > 0 {
                         Text("\(viewModel.totalLanguageCount) Shiki grammars bundled")

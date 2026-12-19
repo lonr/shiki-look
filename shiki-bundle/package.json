@@ -9,7 +9,9 @@
     "test": "node test-runtime.mjs"
   },
   "devDependencies": {
+    "@shikijs/langs-precompiled": "^4.6.1",
     "esbuild": "^0.27.0",
+    "oniguruma-to-es": "^4.3.6",
     "shiki": "^4.6.1"
   }
 }
